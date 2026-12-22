@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff.
 
+## 1.0.2 - 2026-12-22
+
+### Fixes
+
+- Cite RFC 791 for 0.0.0.0/8, and name ORCHID deprecated ([`2a62fdb`](https://github.com/mslmio/bogon-ip/commit/2a62fdbe27590a8b991330169e67fbbc79f25a45))
+
 ## 1.0.1 - 2026-11-02
 
 ### Fixes
