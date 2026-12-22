@@ -1,5 +1,5 @@
 cidr	name	rfc
-0.0.0.0/8	This network	1122
+0.0.0.0/8	This network	791
 10.0.0.0/8	Private-use networks	1918
 100.64.0.0/10	Carrier-grade NAT	6598
 127.0.0.0/8	Loopback	1122
@@ -24,7 +24,7 @@ cidr	name	rfc
 100::/64	Remotely triggered black hole addresses	6666
 100:0:0:1::/64	Dummy IPv6 prefix	9780
 2001:2::/48	Benchmarking	5180
-2001:10::/28	Overlay routable cryptographic hash identifiers (ORCHID)	4843
+2001:10::/28	Overlay routable cryptographic hash identifiers (ORCHID, deprecated)	4843
 2001:db8::/32	Documentation prefix	3849
 3fff::/20	Documentation prefix	9637
 5f00::/16	Segment Routing over IPv6 (SRv6) SIDs	9602

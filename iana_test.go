@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,8 +23,9 @@ var ianaRegistries = []string{
 	"https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry-1.csv",
 }
 
-// Every address IANA's special-purpose registries mark not globally reachable is in a block, and space
-// they mark globally reachable that a block covers is listed. It fetches them, so it runs only with -iana.
+// Every address IANA's special-purpose registries mark not globally reachable is in a block, a block that
+// is an entry cites one of its RFCs, and space they mark globally reachable that a block covers is listed.
+// It fetches them, so it runs only with -iana.
 func TestIANA(t *testing.T) {
 	if !*iana {
 		t.Skip("fetches IANA's registries: run with -iana")
@@ -40,6 +42,9 @@ func TestIANA(t *testing.T) {
 			t.Errorf("IANA's %s (%s) is not globally reachable, and no block covers %s",
 				canonical(g.entry.prefix), g.entry.name, spans(g.prefixes))
 		}
+		for _, m := range miscited(entries, blocks) {
+			t.Error(m)
+		}
 		for _, c := range covered(entries, blocks) {
 			t.Logf("IANA's %s (%s) is globally reachable, and the list calls %s a bogon",
 				canonical(c.entry.prefix), c.entry.name, spans(c.prefixes))
@@ -48,21 +53,21 @@ func TestIANA(t *testing.T) {
 	}
 }
 
-// A registry as IANA writes it: footnote marks, two blocks in one cell, a line break in a quoted
-// cell, terminated entries with no flags, and entries inside another.
+// A registry as IANA writes it: footnote marks, two blocks in one cell, terminated entries with no flags,
+// and entries inside another. Teredo's citations keep the spelling IANA used before, a line break between
+// them and no space in each.
 const ianaFixture = `Address Block,Name,RFC,Allocation Date,Termination Date,Source,Destination,Forwardable,Globally Reachable,Reserved-by-Protocol
-192.0.0.0/24 [2],IETF Protocol Assignments,"[RFC6890], Section 2.1",2010-01,N/A,False,False,False,False,False
-192.0.0.9/32,Port Control Protocol Anycast,[RFC7723],2015-10,N/A,True,True,True,True,False
-"192.0.0.170/32, 192.0.0.171/32",NAT64/DNS64 Discovery,"[RFC8880][RFC7050], Section 2.2",2013-02,N/A,False,False,False,False,True
-192.88.99.0/24,Deprecated (6to4 Relay Anycast),[RFC7526],2001-06,2015-03,,,,,
-192.88.99.2/32,6a44-relay anycast address,[RFC6751],2012-10,N/A,True,True,True,False,False
-255.255.255.255/32,Limited Broadcast,"[RFC8190]
-        [RFC919], Section 7",1984-10,N/A,False,True,False,False,True
-2001::/23,IETF Protocol Assignments,[RFC2928],2000-09,N/A,False [1],False [1],False [1],False [1],False
+192.0.0.0/24 [2],IETF Protocol Assignments,"[RFC 6890, Section 2.1]",2010-01,N/A,False,False,False,False,False
+192.0.0.9/32,Port Control Protocol Anycast,[RFC 7723],2015-10,N/A,True,True,True,True,False
+"192.0.0.170/32, 192.0.0.171/32",NAT64/DNS64 Discovery,"[RFC 8880]; [RFC 7050, Section 2.2]",2013-02,N/A,False,False,False,False,True
+192.88.99.0/24,Deprecated (6to4 Relay Anycast),[RFC 7526],2001-06,2015-03,,,,,
+192.88.99.2/32,6a44-relay anycast address,[RFC 6751],2012-10,N/A,True,True,True,False,False
+255.255.255.255/32,Limited Broadcast,"[RFC 8190]; [RFC 919, Section 7]",1984-10,N/A,False,True,False,False,True
+2001::/23,IETF Protocol Assignments,[RFC 2928],2000-09,N/A,False [1],False [1],False [1],False [1],False
 2001::/32,TEREDO,"[RFC4380]
         [RFC8190]",2006-01,N/A,True,True,True,N/A [2],False
-2001:3::/32,AMT,[RFC7450],2014-12,N/A,True,True,True,True,False
-2001:10::/28,Deprecated (previously ORCHID),[RFC4843],2007-03,2014-03,,,,,
+2001:3::/32,AMT,[RFC 7450],2014-12,N/A,True,True,True,True,False
+2001:10::/28,Deprecated (previously ORCHID),[RFC 4843],2007-03,2014-03,,,,,
 `
 
 func TestIANAParse(t *testing.T) {
@@ -142,9 +147,35 @@ func TestIANACovered(t *testing.T) {
 	}
 }
 
+// A block that is an entry cites any one of its RFCs, never a section number or a footnote. One that is no
+// entry of its own, or a terminated one, has nothing to be held to.
+func TestIANAMiscited(t *testing.T) {
+	entries, err := parseRegistry(strings.NewReader(ianaFixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var blocks []block
+	for _, b := range []struct {
+		cidr string
+		rfc  int
+	}{{"192.0.0.0/24", 2}, {"192.88.99.2/32", 6751}, {"255.255.255.255/32", 919}, {"2001::/32", 4380},
+		{"2001:3::/32", 7451}, {"2001:10::/28", 1}, {"224.0.0.0/4", 5771}} {
+		blocks = append(blocks, block{cidr: b.cidr, prefix: netip.MustParsePrefix(b.cidr), rfc: b.rfc})
+	}
+	got := miscited(entries, blocks)
+	want := []string{
+		`192.0.0.0/24 cites RFC 2, and IANA's entry (IETF Protocol Assignments) cites ["6890"]`,
+		`2001:3::/32 cites RFC 7451, and IANA's entry (AMT) cites ["7450"]`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("miscited\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 type ianaEntry struct {
 	prefix    netip.Prefix
 	name      string
+	rfcs      []string
 	reachable string
 }
 
@@ -172,6 +203,9 @@ func fetchRegistry(client *http.Client, url string) ([]ianaEntry, error) {
 // footnote is a mark like " [2]" that IANA appends to a cell, citing a note below its table.
 var footnote = regexp.MustCompile(`\s*\[\d+\]`)
 
+// citation is an RFC as IANA cites it: "[RFC 6890, Section 2.1]".
+var citation = regexp.MustCompile(`\[RFC ?(\d+)`)
+
 // parseRegistry reads a registry's CSV, leaving out terminated entries. Each entry keeps its Globally
 // Reachable value, and a value other than True, False or N/A is an error.
 func parseRegistry(r io.Reader) ([]ianaEntry, error) {
@@ -186,7 +220,7 @@ func parseRegistry(r io.Reader) ([]ianaEntry, error) {
 	for i, name := range rows[0] {
 		col[strings.TrimPrefix(name, "\ufeff")] = i
 	}
-	for _, name := range []string{"Address Block", "Name", "Termination Date", "Globally Reachable"} {
+	for _, name := range []string{"Address Block", "Name", "RFC", "Termination Date", "Globally Reachable"} {
 		if _, ok := col[name]; !ok {
 			return nil, fmt.Errorf("no %q column", name)
 		}
@@ -204,6 +238,9 @@ func parseRegistry(r io.Reader) ([]ianaEntry, error) {
 			return nil, fmt.Errorf("%s: Globally Reachable is %q", cell("Address Block"), reachable)
 		}
 		entry := ianaEntry{name: cell("Name"), reachable: reachable}
+		for _, m := range citation.FindAllStringSubmatch(cell("RFC"), -1) {
+			entry.rfcs = append(entry.rfcs, m[1])
+		}
 		for _, s := range strings.Split(cell("Address Block"), ",") {
 			p, err := netip.ParsePrefix(strings.TrimSpace(s))
 			if err != nil {
@@ -214,6 +251,21 @@ func parseRegistry(r io.Reader) ([]ianaEntry, error) {
 		}
 	}
 	return entries, nil
+}
+
+// miscited names each block that is an entry and cites none of the entry's RFCs. An entry with no RFC
+// fails too, since a changed spelling would otherwise pass as nothing to check.
+func miscited(entries []ianaEntry, blocks []block) []string {
+	var found []string
+	for _, b := range blocks {
+		for _, e := range entries {
+			if e.prefix == b.prefix && !slices.Contains(e.rfcs, strconv.Itoa(b.rfc)) {
+				found = append(found, fmt.Sprintf("%s cites RFC %d, and IANA's entry (%s) cites %q", b.cidr, b.rfc,
+					e.name, e.rfcs))
+			}
+		}
+	}
+	return found
 }
 
 type part struct {
